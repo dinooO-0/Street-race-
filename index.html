@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>Street Racer</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#9fd3ee;font-family:system-ui,sans-serif;touch-action:none;user-select:none}
+  #hud{position:fixed;left:16px;top:12px;color:#fff;font-size:44px;font-weight:800;text-shadow:0 2px 8px #0007}
+  #hud small{font-size:15px;font-weight:500;margin-left:4px}
+  #help{position:fixed;right:16px;top:16px;color:#fff;font-size:13px;text-align:right;text-shadow:0 1px 4px #0008}
+  .pad{position:fixed;bottom:20px;display:none;gap:12px}
+  .pad.l{left:16px}.pad.r{right:16px}
+  .btn{width:72px;height:72px;border-radius:50%;border:2px solid #fff9;background:#0004;color:#fff;font-size:26px}
+  .btn:active{background:#fff5}
+  @media (pointer:coarse){.pad{display:flex}#help{display:none}}
+</style>
+</head>
+<body>
+<div id="hud"><span id="spd">0</span><small>km/h</small></div>
+<div id="help">W / S: gas, brake<br>A / D: steer<br>Space: handbrake (drift)</div>
+<div class="pad l"><button class="btn" data-k="ArrowLeft">◀</button><button class="btn" data-k="ArrowRight">▶</button></div>
+<div class="pad r"><button class="btn" data-k="Space">↯</button><button class="btn" data-k="ArrowDown">▼</button><button class="btn" data-k="ArrowUp">▲</button></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+// ---------- Scene ----------
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x9fd3ee);
+scene.fog = new THREE.Fog(0x9fd3ee, 80, 400);
+const camera = new THREE.PerspectiveCamera(65, innerWidth / innerHeight, 0.1, 1000);
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+document.body.appendChild(renderer.domElement);
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+scene.add(new THREE.HemisphereLight(0xffffff, 0x4a6b3a, 0.9));
+const sun = new THREE.DirectionalLight(0xffffff, 0.8);
+sun.position.set(50, 100, 30);
+scene.add(sun);
+
+// ---------- World: grass, ring road, trees ----------
+const ROAD_IN = 60, ROAD_OUT = 80;
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(2000, 2000), new THREE.MeshLambertMaterial({ color: 0x5f9e4a }));
+ground.rotation.x = -Math.PI / 2;
+scene.add(ground);
+
+const road = new THREE.Mesh(new THREE.RingGeometry(ROAD_IN, ROAD_OUT, 96), new THREE.MeshLambertMaterial({ color: 0x3a3d42 }));
+road.rotation.x = -Math.PI / 2;
+road.position.y = 0.02;
+scene.add(road);
+
+const line = new THREE.Mesh(new THREE.RingGeometry(69.7, 70.3, 96), new THREE.MeshBasicMaterial({ color: 0xf2d24b }));
+line.rotation.x = -Math.PI / 2;
+line.position.y = 0.04;
+scene.add(line);
+
+const trunkGeo = new THREE.CylinderGeometry(0.4, 0.5, 3, 6), leafGeo = new THREE.ConeGeometry(2.4, 6, 7);
+const trunkMat = new THREE.MeshLambertMaterial({ color: 0x6b4a2f }), leafMat = new THREE.MeshLambertMaterial({ color: 0x2f6e3a });
+for (let n = 0; n < 220; n++) {
+  const a = Math.random() * Math.PI * 2, r = Math.random() < 0.3 ? 15 + Math.random() * 35 : 90 + Math.random() * 250;
+  const t = new THREE.Group();
+  const trunk = new THREE.Mesh(trunkGeo, trunkMat); trunk.position.y = 1.5;
+  const leaf = new THREE.Mesh(leafGeo, leafMat); leaf.position.y = 6;
+  t.add(trunk, leaf);
+  t.position.set(Math.cos(a) * r, 0, Math.sin(a) * r);
+  t.scale.setScalar(0.8 + Math.random() * 0.7);
+  scene.add(t);
+}
+
+// ---------- Car ----------
+const carMesh = new THREE.Group();
+const body = new THREE.Mesh(new THREE.BoxGeometry(2, 0.7, 4.2), new THREE.MeshLambertMaterial({ color: 0xd8321f }));
+body.position.y = 0.75;
+const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.6, 1.9), new THREE.MeshLambertMaterial({ color: 0x1c2733 }));
+cabin.position.set(0, 1.4, -0.2);
+carMesh.add(body, cabin);
+const wheelGeo = new THREE.CylinderGeometry(0.42, 0.42, 0.35, 14), wheelMat = new THREE.MeshLambertMaterial({ color: 0x111111 });
+[[-1.05, 1.4], [1.05, 1.4], [-1.05, -1.4], [1.05, -1.4]].forEach(([x, z]) => {
+  const w = new THREE.Mesh(wheelGeo, wheelMat);
+  w.rotation.z = Math.PI / 2;
+  w.position.set(x, 0.42, z);
+  carMesh.add(w);
+});
+scene.add(carMesh);
+
+const car = { pos: new THREE.Vector3(70, 0, 0), vel: new THREE.Vector3(), h: 0 }; // h = heading (radians)
+let camH = 0;
+camera.position.set(70, 4.5, -9);
+
+// ---------- Input (keyboard + touch buttons) ----------
+const keys = {};
+addEventListener('keydown', e => { keys[e.code] = true; if (e.code === 'Space') e.preventDefault(); });
+addEventListener('keyup', e => { keys[e.code] = false; });
+document.querySelectorAll('[data-k]').forEach(b => {
+  const k = b.dataset.k;
+  b.addEventListener('pointerdown', e => { keys[k] = true; b.setPointerCapture(e.pointerId); });
+  ['pointerup', 'pointercancel'].forEach(t => b.addEventListener(t, () => { keys[k] = false; }));
+});
+const input = () => ({
+  gas: keys.KeyW || keys.ArrowUp, brake: keys.KeyS || keys.ArrowDown,
+  left: keys.KeyA || keys.ArrowLeft, right: keys.KeyD || keys.ArrowRight, hb: keys.Space
+});
+
+// ---------- Physics (arcade) ----------
+const ACCEL = 24, BRAKE = 40, REVERSE = 14;
+function update(dt) {
+  const i = input();
+  const fwd = new THREE.Vector3(Math.sin(car.h), 0, Math.cos(car.h));
+  let f = car.vel.dot(fwd);                                  // speed along the car's nose
+  const lat = car.vel.clone().addScaledVector(fwd, -f);      // sideways sliding speed
+
+  if (i.gas) f += ACCEL * dt;
+  if (i.brake) f -= (f > 0.5 ? BRAKE : REVERSE) * dt;
+  if (i.hb) f *= Math.exp(-0.6 * dt);
+  f = Math.max(f, -12);
+
+  const r = Math.hypot(car.pos.x, car.pos.z);
+  const onRoad = r > ROAD_IN && r < ROAD_OUT;
+  f *= Math.exp(-(onRoad ? 0.35 : 1.4) * dt);                // grass slows you down
+  lat.multiplyScalar(Math.exp(-(i.hb ? 1.2 : 7) * dt));      // tyre grip: low grip = drift
+
+  const steer = (i.left ? 1 : 0) - (i.right ? 1 : 0);
+  car.h += steer * 2.4 * Math.min(Math.abs(f) / 6, 1) * Math.sign(f) / (1 + Math.abs(f) * 0.025) * dt;
+
+  car.vel.copy(fwd).multiplyScalar(f).add(lat);
+  car.pos.addScaledVector(car.vel, dt);
+
+  carMesh.position.copy(car.pos);
+  carMesh.rotation.y = car.h;
+  carMesh.rotation.z = -steer * Math.min(car.vel.length() / 60, 1) * 0.06; // small body roll
+
+  // chase camera
+  let d = car.h - camH;
+  d = Math.atan2(Math.sin(d), Math.cos(d));
+  camH += d * Math.min(1, 4 * dt);
+  const target = new THREE.Vector3(car.pos.x - Math.sin(camH) * 9, 4.5, car.pos.z - Math.cos(camH) * 9);
+  camera.position.lerp(target, Math.min(1, 8 * dt));
+  camera.lookAt(car.pos.x, 1.2, car.pos.z);
+  camera.fov = 65 + Math.min(car.vel.length(), 70) * 0.25;
+  camera.updateProjectionMatrix();
+
+  document.getElementById('spd').textContent = Math.round(car.vel.length() * 3.6);
+}
+
+// ---------- Loop ----------
+const clock = new THREE.Clock();
+renderer.setAnimationLoop(() => {
+  update(Math.min(clock.getDelta(), 0.05));
+  renderer.render(scene, camera);
+});
+</script>
+</body>
+</html>
