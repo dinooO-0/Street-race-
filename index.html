@@ -16,7 +16,9 @@
   .pad.l{left:16px}.pad.r{right:16px}
   .btn{width:72px;height:72px;border-radius:50%;border:2px solid #fff9;background:#0004;color:#fff;font-size:26px}
   .btn:active{background:#fff5}
-  @media (pointer:coarse){.pad{display:flex}#help{display:none}}
+  #wheel{position:fixed;left:20px;bottom:20px;width:150px;height:150px;display:none;touch-action:none}
+  #wheel svg{width:100%;height:100%;pointer-events:none}
+  @media (pointer:coarse){.pad{display:flex}#help{display:none}#wheel{display:block}}
 </style>
 </head>
 <body>
@@ -24,7 +26,7 @@
 <button id="tune-btn" aria-label="Tune car">⚙</button>
 <div id="tune"></div>
 <div id="help">W / S: gas, brake<br>A / D: steer<br>Space: handbrake (drift)</div>
-<div class="pad l"><button class="btn" data-k="ArrowLeft">◀</button><button class="btn" data-k="ArrowRight">▶</button></div>
+<div id="wheel"><svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="44" fill="#0003" stroke="#fffd" stroke-width="7"/><path d="M6 50h88M50 50v44" stroke="#fffd" stroke-width="7" stroke-linecap="round"/><circle cx="50" cy="50" r="12" fill="#fffd"/><rect x="45" y="3" width="10" height="13" rx="3" fill="#d8321f"/></svg></div>
 <div class="pad r"><button class="btn" data-k="Space">↯</button><button class="btn" data-k="ArrowDown">▼</button><button class="btn" data-k="ArrowUp">▲</button></div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
@@ -94,7 +96,7 @@ const wheelGeo = new THREE.CylinderGeometry(0.42, 0.42, 0.35, 14), wheelMat = ne
 });
 scene.add(carMesh);
 
-const car = { pos: new THREE.Vector3(70, 0, 0), vel: new THREE.Vector3(), h: 0 }; // h = heading (radians)
+const car = { pos: new THREE.Vector3(70, 0, 0), vel: new THREE.Vector3(), h: 0, steerV: 0 }; // h = heading (radians)
 let camH = 0;
 camera.position.set(70, 4.5, -9);
 
@@ -107,6 +109,19 @@ document.querySelectorAll('[data-k]').forEach(b => {
   b.addEventListener('pointerdown', e => { keys[k] = true; b.setPointerCapture(e.pointerId); });
   ['pointerup', 'pointercancel'].forEach(t => b.addEventListener(t, () => { keys[k] = false; }));
 });
+// round steering wheel (touch): drag around its centre, it springs back when released
+const wheel = document.getElementById('wheel');
+const W = { rot: 0, drag: false, a0: 0 };
+const WHEEL_MAX = 1.6; // radians (~90°) = full lock
+const ang = e => { const r = wheel.getBoundingClientRect(); return Math.atan2(e.clientY - (r.top + r.height / 2), e.clientX - (r.left + r.width / 2)); };
+wheel.addEventListener('pointerdown', e => { W.drag = true; W.a0 = ang(e) - W.rot; wheel.setPointerCapture(e.pointerId); });
+wheel.addEventListener('pointermove', e => {
+  if (!W.drag) return;
+  let d = ang(e) - W.a0;
+  d = Math.atan2(Math.sin(d), Math.cos(d));
+  W.rot = Math.max(-WHEEL_MAX, Math.min(WHEEL_MAX, d));
+});
+['pointerup', 'pointercancel'].forEach(t => wheel.addEventListener(t, () => { W.drag = false; }));
 const input = () => ({
   gas: keys.KeyW || keys.ArrowUp, brake: keys.KeyS || keys.ArrowDown,
   left: keys.KeyA || keys.ArrowLeft, right: keys.KeyD || keys.ArrowRight, hb: keys.Space
@@ -143,7 +158,12 @@ function update(dt) {
   f *= Math.exp(-(onRoad ? 0.35 : 1.4) * dt);                // grass slows you down
   lat.multiplyScalar(Math.exp(-(i.hb ? T.drift : T.grip) * dt));      // tyre grip: low grip = drift
 
-  const steer = (i.left ? 1 : 0) - (i.right ? 1 : 0);
+  if (!W.drag) W.rot *= Math.exp(-10 * dt);                  // wheel returns to centre
+  wheel.style.transform = `rotate(${W.rot}rad)`;
+  const kb = (i.left ? 1 : 0) - (i.right ? 1 : 0);
+  const target = kb || -W.rot / WHEEL_MAX;                   // left = +1, right = -1
+  car.steerV += (target - car.steerV) * Math.min(1, 12 * dt); // smooth, analog steering
+  const steer = car.steerV;
   car.h += steer * T.steer * Math.min(Math.abs(f) / 6, 1) * Math.sign(f) / (1 + Math.abs(f) * 0.025) * dt;
 
   car.vel.copy(fwd).multiplyScalar(f).add(lat);
